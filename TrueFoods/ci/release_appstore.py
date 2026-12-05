@@ -7,6 +7,9 @@ Does not resubmit, and does not touch any other app.
 import importlib.util
 import json
 import pathlib
+import urllib.error
+import urllib.parse
+import urllib.request
 
 APP = "6833977562"
 VERSION = "1.0"
@@ -42,6 +45,21 @@ def attached_build(auth, version_id):
     return number, build.get("id")
 
 
+def iris_get(auth, path):
+    request = urllib.request.Request(
+        "https://appstoreconnect.apple.com/iris/v1" + path,
+        method="GET",
+        headers={"Authorization": "Bearer " + auth, "Accept": "application/json"},
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            return json.loads(response.read().decode() or "{}")
+    except urllib.error.HTTPError as error:
+        raw = error.read().decode()
+        print(f"IRIS {path.split('?')[0]} {error.code} {raw[:800]}")
+        return None
+
+
 def review_notes(auth, version_id):
     try:
         found = signing.api("GET", f"/v1/apps/{APP}/reviewSubmissions?filter[platform]=IOS&limit=10", auth)
@@ -52,12 +70,22 @@ def review_notes(auth, version_id):
         attributes = item.get("attributes") or {}
         print("review submission", item.get("id"), attributes.get("state"))
         state = attributes.get("state") or ""
-        if state in ("UNRESOLVED_ISSUES", "REJECTED"):
-            try:
-                items = signing.api("GET", f"/v1/reviewSubmissions/{item['id']}/items?limit=10", auth)
-                print(json.dumps(items, sort_keys=True)[:2000])
-            except SystemExit as error:
-                print(json.dumps(getattr(error, "payload", {}) or {})[:1500])
+        if state not in ("UNRESOLVED_ISSUES", "REJECTED"):
+            continue
+        query = urllib.parse.urlencode({
+            "filter[reviewSubmission]": item["id"],
+            "include": "reviewSubmission",
+            "limit": 5,
+        })
+        threads = iris_get(auth, "/resolutionCenterThreads?" + query)
+        if not threads:
+            print("REJECTION_TEXT_UNAVAILABLE public API has no reviewer message")
+            continue
+        print(json.dumps(threads, sort_keys=True)[:2500])
+        for thread in threads.get("data", []):
+            messages = iris_get(auth, f"/resolutionCenterThreads/{thread['id']}/resolutionCenterMessages?include=fromActor,rejections&limit=20")
+            if messages:
+                print(json.dumps(messages, sort_keys=True)[:4000])
 
 
 def main():
